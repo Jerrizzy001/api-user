@@ -16,10 +16,21 @@ let userSchema = new Schema({
 });
 
 let User;
+let connectPromise = null;
 
+// Connect once and reuse the connection (important on serverless hosts like Vercel).
+// If the connection fails, forget the attempt so the next request can retry.
 module.exports.connect = function () {
-  return new Promise(function (resolve, reject) {
-    let db = mongoose.createConnection(mongoDBConnectionString);
+  if (User) return Promise.resolve();
+  if (connectPromise) return connectPromise;
+
+  connectPromise = new Promise(function (resolve, reject) {
+    if (!mongoDBConnectionString) {
+      return reject(new Error("MONGO_URL is not set"));
+    }
+
+    // Fail fast instead of hanging until the host's function timeout
+    let db = mongoose.createConnection(mongoDBConnectionString, { serverSelectionTimeoutMS: 8000 });
 
     db.on('error', err => reject(err));
 
@@ -27,7 +38,12 @@ module.exports.connect = function () {
       User = db.model("users", userSchema);
       resolve();
     });
+  }).catch(err => {
+    connectPromise = null;
+    throw err;
   });
+
+  return connectPromise;
 };
 
 module.exports.registerUser = function (userData) {
@@ -59,13 +75,13 @@ module.exports.checkUser = function (userData) {
       .exec()
       .then(user => {
         if (!user) return reject("User not found");
-        bcrypt.compare(userData.password, user.password).then(res => {
+        bcrypt.compare(String(userData.password || ""), user.password).then(res => {
           if (res === true) {
             resolve(user);
           } else {
             reject("Incorrect password for user " + userData.userName);
           }
-        });
+        }).catch(() => reject("Unable to check password for user " + userData.userName));
       }).catch(err => {
         reject("Unable to find user " + userData.userName);
       });
